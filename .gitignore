@@ -22,3 +22,7 @@ venv/
 .idea/
 .DS_Store
 Thumbs.db
+
+# Local working notes (not part of the published project)
+CLAUDE.md
+PLAN.md
