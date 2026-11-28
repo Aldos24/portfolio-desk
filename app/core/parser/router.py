@@ -121,6 +121,7 @@ def _pct(d) -> str:
 _KEY_RU = {
     "wacc": "WACC", "terminal_growth": "терминальный рост g", "revenue_growth": "рост выручки",
     "ebit_margin": "EBIT-маржа", "tax_rate": "ставка налога", "erp": "ERP", "beta": "бета",
+    "ronic": "RONIC",
 }
 _PERIOD_RU = {"day": "за день", "week": "за неделю", "all": "за всё время"}
 

@@ -166,7 +166,7 @@ class ValueCompany(_Intent):
 
 
 ASSUMPTION_KEYS = ("wacc", "terminal_growth", "revenue_growth", "ebit_margin",
-                   "tax_rate", "erp", "beta")
+                   "tax_rate", "erp", "beta", "ronic")
 PERCENT_KEYS = set(ASSUMPTION_KEYS) - {"beta"}
 
 
@@ -176,7 +176,7 @@ class SetAssumption(_Intent):
     intent: Literal["set_assumption"] = "set_assumption"
     symbol: Symbol
     key: Literal["wacc", "terminal_growth", "revenue_growth", "ebit_margin",
-                 "tax_rate", "erp", "beta"]
+                 "tax_rate", "erp", "beta", "ronic"]
     value: Num = Field(description="as written by the user, e.g. '9%' or '1.1'")
 
     @model_validator(mode="before")

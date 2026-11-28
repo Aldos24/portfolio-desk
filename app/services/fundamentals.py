@@ -56,6 +56,7 @@ TAGS: dict[str, tuple[str, list, str]] = {
         "IncomeLossFromContinuingOperationsBeforeIncomeTaxesDomestic",
     ], "USD"),
     "current_assets": ("instant", ["AssetsCurrent"], "USD"),
+    "total_assets": ("instant", ["Assets"], "USD"),        # optional: for historical ROIC
     "current_liabilities": ("instant", ["LiabilitiesCurrent"], "USD"),
     "cash": ("instant", [
         "CashAndCashEquivalentsAtCarryingValue",
@@ -94,6 +95,7 @@ METRIC_TITLES = {
     "current_liabilities": "Краткосрочные обязательства", "cash": "Денежные средства",
     "total_debt": "Совокупный долг", "diluted_shares": "Акции (разводнённые)",
     "short_term_investments": "Краткоср. инвестиции",
+    "total_assets": "Активы (всего)",
 }
 
 

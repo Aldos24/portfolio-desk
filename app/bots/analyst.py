@@ -29,7 +29,7 @@ ROLE = Role.ANALYST
 REPLY = ("📊 Я Аналитик. Умею:\n"
          "• «оцени MSFT» или /value MSFT — DCF: целевая цена, апсайд, допущения, "
          "предупреждения, таблица чувствительности\n"
-         "• «MSFT wacc 9%», «MSFT g 2%», «маржа MSFT 40%», «бета MSFT 1.1» — меняю допущение, "
+         "• «MSFT wacc 9%», «MSFT g 2%», «маржа MSFT 40%», «MSFT ronic 15%» — меняю допущение, "
          "сохраняю новую версию и пересчитываю\n"
          "После сделки по бумаге с оценкой напоминаю целевую цену.")
 NOT_READY = "📊 Оценка компаний сейчас недоступна."
@@ -58,7 +58,7 @@ async def value_reply(valuation, tg_id: int, symbol: str,
         from app.core.parser.llm import paraphrase
         explain = await asyncio.to_thread(paraphrase, llm, explain) or explain
     return val.valuation_text(out.symbol, out.version, out.result, out.current, out.table,
-                              out.overrides, out.notes, explain)
+                              out.overrides, out.notes, explain, out.implied_growth)
 
 
 async def handle_intent(speaker: Speaker, valuation, chat_id: int, tg_id: int, intent,
@@ -136,8 +136,9 @@ def register_subscriptions(bus: events.EventBus, speaker: Speaker, valuation=Non
         row = await asyncio.to_thread(valuation.latest, tg_id, sym)
         if row is None:
             return
-        target = Decimal(json.loads(row.result_json or "{}").get("price", "0"))
-        if target <= 0:
+        res = json.loads(row.result_json or "{}")
+        target = Decimal(res.get("price", "0"))
+        if target <= 0 or res.get("meaningful") is False:
             return
         price = payload.get("price")
         line = (f"📊 Напоминание: по последней оценке {sym} (версия {row.version}, "

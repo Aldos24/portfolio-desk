@@ -23,6 +23,7 @@ from app.services.valuation import (
     ValuationService,
     default_assumptions,
     explanation,
+    implied_growth,
     run_dcf,
     sanity_checks,
     sensitivity,
@@ -33,24 +34,31 @@ FIX = Path(__file__).parent / "fixtures"
 CENT = D("0.01")
 
 # Hand example (all in $):
-#   revenue0 = 1000, EBIT margin 30%, tax 20%, D&A 5%, capex 6%, NWC 10% of revenue,
+#   revenue0 = 1000, EBIT margin 30%, tax 20%, D&A 5%, capex 6%, NWC 10% of revenue (history),
 #   growth 10% -> g 2.5% linearly: g_i = 0.10 - 0.075 * i/5 = 8.5%, 7%, 5.5%, 4%, 2.5%
-#   WACC 9% (override), cash 100, debt 300, shares 10
-#   FCFF_i = R_i * (0.30*0.8 + 0.05 - 0.06) - 0.10 * (R_i - R_{i-1}) = 0.23 R_i - 0.1 ΔR
-#   R1 = 1085            F1 = 249.55 - 8.5             = 241.05      PV = 241.05/1.09    = 221.146789
-#   R2 = 1160.95         F2 = 267.0185 - 7.595         = 259.4235    PV /1.09^2          = 218.351570
-#   R3 = 1224.80225      F3 = 281.704518 - 6.385225    = 275.319292  PV /1.09^3          = 212.597009
-#   R4 = 1273.79434      F4 = 292.972698 - 4.899209    = 288.073489  PV /1.09^4          = 204.078522
-#   R5 = 1305.639198     F5 = 300.297016 - 3.184486    = 297.112530  PV /1.09^5          = 193.102758
-#   ΣPV = 1049.276649
-#   TV = 297.112530 * 1.025 / (0.09 - 0.025) = 4685.236047; PV(TV) = 4685.236047/1.09^5 = 3045.081959
-#   EV = 1049.276649 + 3045.081959 = 4094.358608
-#   equity = EV - (300 - 100) = 3894.358608; price = 389.435861 -> $389.44
-#   TV share = 3045.08/4094.36 = 74.37%; EV/EBITDA = 4094.36 / (300 + 50) = 11.70x
+#   WACC 9% (override), RONIC 15%, cash 100, debt 300, shares 10
+#   NOPAT_i = R_i * 0.30 * 0.8 = 0.24 R_i
+#   Year 1 reinvestment from history: RR1 = (capex - D&A + ΔNWC)/NOPAT
+#       = (65.1 - 54.25 + 8.5) / 260.4 = 19.35 / 260.4 = 0.074309
+#   Steady state: RR5 = g / RONIC = 0.025 / 0.15 = 0.166667; linear in between (step 0.023089)
+#   FCFF_i = NOPAT_i * (1 - RR_i):
+#   R1 = 1085        NOPAT 260.4       RR 0.074309  F1 = 241.05      PV = 241.05/1.09   = 221.146789
+#   R2 = 1160.95     NOPAT 278.628     RR 0.097398  F2 = 251.490125  PV /1.09^2         = 211.674207
+#   R3 = 1224.80225  NOPAT 293.95254   RR 0.120488  F3 = 258.534871  PV /1.09^3         = 199.636357
+#   R4 = 1273.79434  NOPAT 305.710642  RR 0.143577  F4 = 261.817567  PV /1.09^4         = 185.478165
+#   R5 = 1305.639198 NOPAT 313.353408  RR 0.166667  F5 = 261.127840  PV /1.09^5         = 169.715179
+#   ΣPV = 987.650696
+#   TV = NOPAT5 * 1.025 * (1 - 0.166667) / (0.09 - 0.025) = 313.353408 * 0.854167 / 0.065
+#      = 4117.785164; PV(TV) = 4117.785164 / 1.09^5 = 2676.277820
+#   EV = 987.650696 + 2676.277820 = 3663.928517
+#   equity = EV - (300 - 100) = 3463.928517; price = 346.392852 -> $346.39
+#   TV share = 2676.28 / 3663.93 = 73.04%; EV/EBITDA = 3663.93 / (300 + 50) = 10.47x
+#   Year 1 FCFF equals the textbook identity with historical percentages:
+#   EBIT(1-t) + D&A - capex - ΔNWC = 260.4 + 54.25 - 65.1 - 8.5 = 241.05
 A = Assumptions(revenue_growth=D("0.10"), terminal_growth=D("0.025"), ebit_margin=D("0.30"),
                 tax_rate=D("0.20"), da_pct=D("0.05"), capex_pct=D("0.06"), nwc_pct=D("0.10"),
                 rf=D("0.043"), erp=D("0.045"), beta=D("1"), cost_of_debt=D("0.058"),
-                equity_weight=D("1"), wacc_override=D("0.09"))
+                equity_weight=D("1"), wacc_override=D("0.09"), ronic=D("0.15"))
 BASE = BaseYear(year=2025, revenue=D("1000"), ebit=D("300"), da=D("50"), cash=D("100"),
                 debt=D("300"), shares=D("10"), nwc=D("100"))
 
@@ -59,17 +67,65 @@ def test_dcf_hand_example_to_the_cent():
     r = run_dcf(A, BASE)
     assert [f.growth for f in r.forecast] == [D("0.085"), D("0.07"), D("0.055"), D("0.04"),
                                              D("0.025")]
-    assert r.forecast[0].fcff == D("241.05")
-    assert r.forecast[1].fcff == D("259.4235")
-    assert [f.fcff.quantize(D("0.000001")) for f in r.forecast[2:]] == [
-        D("275.319292"), D("288.073489"), D("297.112530")]
-    assert r.tv.quantize(D("0.000001")) == D("4685.236047")
-    assert r.ev.quantize(D("0.000001")) == D("4094.358608")
-    assert r.equity.quantize(D("0.000001")) == D("3894.358608")
-    assert r.price.quantize(CENT) == D("389.44")
-    assert r.tv_share.quantize(D("0.0001")) == D("0.7437")
-    assert r.ev_ebitda.quantize(D("0.01")) == D("11.70")
-    assert r.warnings == []          # g 2.5% < rf 4.3%, spread 6.5 p.p., TV 74% < 75%, 11.7x
+    f1 = r.forecast[0]
+    assert f1.fcff == D("241.05")
+    assert f1.nopat + f1.da - f1.capex - f1.d_nwc == f1.fcff       # FCFF identity holds
+    assert f1.capex == D("65.1")                                   # = 6% of revenue in year 1
+    assert f1.reinvestment.quantize(D("0.000001")) == D("0.074309")
+    assert r.forecast[-1].reinvestment.quantize(D("0.000001")) == D("0.166667")
+    assert [f.fcff.quantize(D("0.000001")) for f in r.forecast[1:]] == [
+        D("251.490125"), D("258.534871"), D("261.817567"), D("261.127840")]
+    assert r.tv.quantize(D("0.000001")) == D("4117.785164")
+    assert r.ev.quantize(D("0.000001")) == D("3663.928517")
+    assert r.equity.quantize(D("0.000001")) == D("3463.928517")
+    assert r.price.quantize(CENT) == D("346.39")
+    assert r.tv_share.quantize(D("0.0001")) == D("0.7304")
+    assert r.ev_ebitda.quantize(D("0.01")) == D("10.47")
+    assert r.meaningful and r.warnings == []
+
+
+def test_ronic_equal_wacc_means_growth_adds_no_value():
+    # with RONIC = WACC the terminal value equals NOPAT6 / WACC whatever g is:
+    # TV = NOPAT5 (1+g)(1 - g/W)/(W - g) = NOPAT5 (1+g) / W
+    a = replace(A, ronic=None)
+    r = run_dcf(a, BASE)
+    assert r.ronic == D("0.09")
+    expected = r.forecast[-1].nopat * D("1.025") / D("0.09")
+    assert abs(r.tv - expected) < D("0.000001")
+
+
+def test_ronic_not_above_g_is_an_error():
+    with pytest.raises(ValuationError):
+        run_dcf(replace(A, ronic=D("0.02")), BASE)
+
+
+def test_capex_boom_does_not_give_negative_value_forever():
+    # an Oracle-like profile: capex 44% of revenue vs D&A 12% (history) -> RR1 > 100%
+    boom = replace(A, ebit_margin=D("0.30"), tax_rate=D("0.30"), da_pct=D("0.12"),
+                   capex_pct=D("0.44"), nwc_pct=D("-0.37"), ronic=None)
+    r = run_dcf(boom, BASE)
+    assert r.forecast[0].fcff < 0                     # the boom year is still negative
+    assert r.forecast[-1].fcff > 0 and r.tv > 0       # steady state is consistent with growth
+    assert any("инвестиционный бум" in w for w in r.warnings)
+
+
+def test_meaningless_result_is_not_shown_as_a_price():
+    heavy_debt = replace(BASE, debt=D("100000"))
+    r = run_dcf(A, heavy_debt)
+    assert not r.meaningful and r.price < 0
+    text = valuation_text("X", 1, r, D("10"), sensitivity(A, heavy_debt), {}, [], "")
+    assert "Модель не даёт осмысленной цены" in text and "Целевая цена" not in text
+    assert "долг" in text
+
+
+def test_implied_growth_reverse_dcf():
+    # find g0 so that the model price equals $400, then plug it back
+    g0 = implied_growth(A, BASE, D("400"))
+    assert g0 is not None and g0 > A.revenue_growth
+    price = run_dcf(replace(A, revenue_growth=g0), BASE).price
+    assert abs(price - D("400")) < D("0.05")
+    assert implied_growth(A, BASE, D("1000000")) is None     # unreachable
+    assert implied_growth(A, BASE, None) is None
 
 
 def test_wacc_from_capm_and_market_weights():
@@ -93,7 +149,7 @@ def test_check_wacc_minus_g_below_2pp():
 
 
 def test_check_tv_share_above_75pct():
-    r = run_dcf(replace(A, wacc_override=D("0.08")), BASE)     # lower WACC -> more weight on TV
+    r = run_dcf(replace(A, wacc_override=D("0.07")), BASE)     # lower WACC -> more weight on TV
     assert r.tv_share > D("0.75")
     assert any("Терминальная стоимость" in w and "> 75%" in w for w in r.warnings)
 
@@ -102,8 +158,9 @@ def test_check_ev_ebitda_out_of_range():
     tiny = replace(BASE, ebit=D("10"), da=D("1"))               # EV / 11 -> ~372x
     assert any("EV/EBITDA" in w and "вне разумного диапазона 3–40x" in w
                for w in run_dcf(A, tiny).warnings)
-    huge = replace(BASE, ebit=D("2000"), da=D("100"))           # EV / 2100 -> ~1.9x
-    assert any("1.9x вне" in w for w in run_dcf(A, huge).warnings)
+    huge = replace(BASE, ebit=D("2000"), da=D("100"))           # EV / 2100 -> ~1.7x
+    assert any("x вне разумного диапазона" in w and "EV/EBITDA 1." in w
+               for w in run_dcf(A, huge).warnings)
 
 
 def test_wacc_not_above_g_is_an_error():
@@ -114,7 +171,7 @@ def test_wacc_not_above_g_is_an_error():
 def test_sensitivity_5x5():
     t = sensitivity(A, BASE)
     assert len(t) == 5 and all(len(row) == 5 for row in t)
-    assert t[2][2].quantize(CENT) == D("389.44")                # centre = base case
+    assert t[2][2].quantize(CENT) == D("346.39")                # centre = base case
     assert t[0][4] > t[2][2] > t[4][0]                          # lower WACC / higher g -> higher price
     assert all(t[i][2] > t[i + 1][2] for i in range(4))
 
@@ -134,7 +191,25 @@ def test_default_assumptions_from_fixture():
     assert base.year == 2025 and base.revenue == D("281e9") and base.shares == D("7465000000")
     # equity weight = 400*7.465bn / (2986bn + 43bn debt) = 0.985804
     assert a.equity_weight == D("0.985804")
+    # the fixture has no total assets -> no ROIC -> RONIC = WACC
+    assert a.ronic is None and len(notes) == 1 and notes[0].startswith("ROIC неизвестен")
+
+
+def test_ronic_from_historical_roic():
+    f = normalize(json.loads((FIX / "companyfacts_alpha.json").read_text(encoding="utf-8")),
+                  "ALPHA")
+    for y in f.years:
+        f.rows["total_assets"][y] = D("600e9")
+    a, _, notes = default_assumptions(f, rf=D("0.043"), beta=D("1"), price=D("400"))
+    # IC_y = 600 - cash - CL (bn): 2023: 600-34-104 = 462; 2024: 600-18-125 = 457;
+    #   2025: 600-30-141 = 429; NOPAT = EBIT * (1 - 0.175549): 72.552, 89.865, 105.530
+    # ROIC = mean(0.157038, 0.196641, 0.245991) = 0.199890 (inside WACC..25%)
+    assert a.ronic.quantize(D("0.0001")) == D("0.1999")
     assert notes == []
+    for y in f.years:
+        f.rows["total_assets"][y] = D("300e9")          # tiny capital -> ROIC above 25%
+    a, _, notes = default_assumptions(f, rf=D("0.043"), beta=D("1"), price=D("400"))
+    assert a.ronic == D("0.25") and "ограничен до RONIC 25.0%" in notes[0]
 
 
 def test_tax_rate_clipped():
@@ -153,11 +228,13 @@ def test_tax_rate_clipped():
 def test_valuation_text_and_explanation():
     r = run_dcf(A, BASE)
     exp = explanation("TEST", r, D("350"))
-    assert "$389.44" in exp and "выше текущей цены $350.00 на 11.3%" in exp
+    # 346.39 / 350 - 1 = -1.03%
+    assert "$346.39" in exp and "ниже текущей цены $350.00 на 1.0%" in exp
     text = valuation_text("TEST", 2, r, D("350"), sensitivity(A, BASE), {"wacc": D("0.09")},
                           [], exp)
-    assert "Целевая цена: <b>$389.44</b>" in text
-    assert "апсайд <b>+11.3%</b>" in text and "WACC 9.00% ✏️" in text
+    assert "Целевая цена: <b>$346.39</b>" in text
+    assert "апсайд <b>-1.0%</b>" in text and "WACC 9.00% ✏️" in text
+    assert "= g / RONIC 15.0%" in text
     assert "<pre>" in text and "Чувствительность" in text
 
 

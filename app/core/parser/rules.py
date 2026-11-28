@@ -32,6 +32,7 @@ HARD = re.compile(r"(жестк\w*|строг\w*|\bhard\b)", _FLAGS)
 # assumption key -> regex (order matters: specific before generic)
 ASSUMPTION_PATTERNS: list[tuple[str, str]] = [
     ("wacc", r"wacc"),
+    ("ronic", r"ronic|roic"),
     ("terminal_growth", r"terminal\s+growth|терминальн\w*\s+рост\w*|tg|g"),
     ("revenue_growth", r"revenue\s+growth|рост\w*\s+выручки|growth|рост\w*"),
     ("ebit_margin", r"ebit\s+margin|margin|маржа|маржу|маржинальн\w*"),
@@ -70,7 +71,7 @@ EN_STOPWORDS = {
     "market", "limit", "order", "usd", "fee", "fees", "commission", "price", "worth",
     "today", "yesterday", "date", "some", "more", "all", "it", "this", "now",
     "value", "valuation", "dcf", "fair", "report", "wacc", "erp", "beta", "tax", "rate",
-    "margin", "ebit", "growth", "revenue", "terminal", "tg", "g", "hard", "soft",
+    "margin", "ebit", "growth", "revenue", "terminal", "tg", "g", "hard", "soft", "ronic", "roic",
     "position", "sector", "ticker", "pls", "set",
 }
 
