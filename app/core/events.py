@@ -20,6 +20,9 @@ Handler = Callable[[Payload], Awaitable[None]]
 # Event names
 DEMO_EVENT = "demo_event"
 PING_ALL = "ping_all"
+MENTION = "mention"              # group text addressed to a role bot, relayed by Trader
+ORDER_FILLED = "order_filled"    # fill / partial_fill (source=alpaca) or manual trade
+ORDER_UPDATE = "order_update"    # rejected / canceled / expired
 
 
 class EventBus:

@@ -21,6 +21,13 @@ from app.core.events import EventBus
 from app.core.roles import Role
 from app.core.speaker import Speaker
 from app.db.models import AuditLog, init_db, make_session_factory
+from decimal import Decimal
+
+from app.services.reconciliation import ReconciliationService
+from app.services.reports import ReportService
+from app.services.risk import RiskService
+from app.services.trading import TradingService
+from tests.fakes import FakeBroker
 
 GROUP_ID = -1001234567890
 OTHER_GROUP_ID = -1009999999999
@@ -93,7 +100,14 @@ def env():
     asyncio.run(speaker.load_identities())
     engine = init_db("sqlite://")
     sf = make_session_factory(engine)
-    dp = build_dispatcher(allowed_chat_id=GROUP_ID, session_factory=sf, bus=bus, speaker=speaker)
+    broker = FakeBroker()
+    trading = TradingService(sf, lambda tg_id: broker, bus)
+    risk_svc = RiskService(sf)
+    dp = build_dispatcher(allowed_chat_id=GROUP_ID, session_factory=sf, bus=bus, speaker=speaker,
+                          trading=trading, risk_service=risk_svc,
+                          report_service=ReportService(sf, risk_svc,
+                                                       lambda: (Decimal("0.043"), "RF_FALLBACK")),
+                          recon_service=ReconciliationService(sf))
 
     _ids = count(1)
 
@@ -237,14 +251,23 @@ def test_trader_ignores_text_for_other_bots(env):
 
 
 def test_role_bots_answer_only_when_mentioned(env):
-    env["feed"](Role.RISK, "просто болтаю")  # no mention -> silent
-    assert env["sent"] == []
+    # Privacy-mode bots ignore group text themselves (no double answers) ...
     env["feed"](Role.RISK, f"@{USERNAMES[Role.RISK]} что по рискам?")
-    env["feed"](Role.REPORTER, "ответ репортёру", reply_to_role=Role.REPORTER)
-    env["feed"](Role.ANALYST, f"@{USERNAMES[Role.RISK]} не тебе")  # other bot mentioned
-    assert len(env["by"](Role.RISK)) == 1
+    env["feed"](Role.RISK, "просто болтаю")
+    assert env["sent"] == []
+    # ... Trader sees everything and relays text addressed to them
+    env["feed"](Role.TRADER, "просто болтаю")                       # nobody addressed
+    assert env["sent"] == []
+    env["feed"](Role.TRADER, f"@{USERNAMES[Role.ANALYST]} привет")
+    env["feed"](Role.TRADER, "ответ репортёру", reply_to_role=Role.REPORTER)
+    assert len(env["by"](Role.ANALYST)) == 1
     assert len(env["by"](Role.REPORTER)) == 1
-    assert env["by"](Role.ANALYST) == []
+    assert env["by"](Role.RISK) == [] and env["by"](Role.TRADER) == []
+
+
+def test_mention_in_private_with_trader_is_not_relayed(env):
+    private(env["feed"], Role.TRADER, f"@{USERNAMES[Role.ANALYST]} привет")
+    assert env["sent"] == []
 
 
 def test_role_bot_answers_any_text_in_private(env):
@@ -302,3 +325,88 @@ def test_every_incoming_message_is_audited(env):
     assert [p["role"] for p in payloads] == ["trader", "risk", "trader"]
     assert payloads[0]["text"] == "/ping"
     assert payloads[2]["chat_type"] == "private"
+
+
+# --- Trader text -> parser (Phase 4 wiring) -----------------------------------
+
+def test_trader_parses_order_phrase(env):
+    env["feed"](Role.TRADER, "купи 10 AAPL")
+    (text,) = env["by"](Role.TRADER)
+    assert text.startswith("🧾 Заявка: 🟢 Покупка: 10 AAPL, рыночный ордер")
+
+
+def test_trader_parses_assumption_and_limit(env):
+    env["feed"](Role.TRADER, "MSFT wacc 9%")
+    env["feed"](Role.TRADER, "жёсткий лимит на бумагу 35%")
+    a = env["by"](Role.ANALYST)    # assumptions are answered by Analyst
+    assert a[0] == "⏳ MSFT: WACC → 9.00%, пересчитываю…"
+    assert env["by"](Role.TRADER) == []
+    (b,) = env["by"](Role.RISK)   # limits are answered by Risk
+    assert b == "🛡 Лимит обновлён: вес одной бумаги: 35.0% (жёсткий)"
+
+
+def test_unknown_text_silent_in_group_hint_in_private(env):
+    env["feed"](Role.TRADER, "всем привет, как выходные?")
+    assert env["by"](Role.TRADER) == []
+    private(env["feed"], Role.TRADER, "всем привет")
+    (text,) = env["by"](Role.TRADER)
+    assert "купи 10 AAPL" in text  # examples
+
+
+def test_invalid_values_explained_in_group(env):
+    env["feed"](Role.TRADER, "лимит на бумагу 150%")
+    (text,) = env["by"](Role.TRADER)
+    assert text.startswith("⚠️ Некорректные данные")
+
+
+def test_clarify_flow_with_bare_number(env):
+    env["feed"](Role.TRADER, "купи AAPL")
+    env["feed"](Role.TRADER, "10")
+    q, done = env["by"](Role.TRADER)
+    assert q.startswith("❓ Сколько AAPL купить")
+    assert done.startswith("🧾 Заявка: 🟢 Покупка: 10 AAPL")
+
+
+def test_clarify_flow_dollar_answer_becomes_notional(env):
+    private(env["feed"], Role.TRADER, "купи SPY")
+    private(env["feed"], Role.TRADER, "$500")
+    _, done = env["by"](Role.TRADER)
+    assert "SPY на $500" in done
+
+
+def test_clarify_flow_with_phrase_and_cancel(env):
+    env["feed"](Role.TRADER, "купил 20 NVDA")
+    env["feed"](Role.TRADER, "по 120 вчера")
+    q, done = env["by"](Role.TRADER)
+    assert "По какой цене" in q
+    assert "20 NVDA по $120" in done
+
+    env["feed"](Role.TRADER, "продай TSLA")
+    env["feed"](Role.TRADER, "/cancel")
+    env["feed"](Role.TRADER, "5")  # after cancel a bare number is just chatter -> silent
+    assert env["by"](Role.TRADER)[2:] == ["❓ Сколько TSLA продать? Укажи количество акций "
+                                         "или сумму в $, например «10 TSLA» или «на $500».\n"
+                                         "/cancel — отменить", "Ок, отменил."]
+
+
+def test_trader_uses_llm_only_in_hybrid(env):
+    calls = []
+
+    class FakeLLM:
+        def parse(self, text):
+            calls.append(text)
+            return {"intent": "value_company", "symbol": "msft"}
+
+    from app.bots.dispatcher import build_dispatcher
+    from app.core.parser.router import ParserRouter
+
+    dp = build_dispatcher(allowed_chat_id=GROUP_ID, session_factory=env["sf"],
+                          bus=EventBus(), speaker=env["speaker"],
+                          parser=ParserRouter("hybrid", FakeLLM()))
+    msg = Message(message_id=999, date=datetime.now(timezone.utc),
+                  chat=Chat(id=USER.id, type="private"), from_user=USER,
+                  text="что там у майкрософта по стоимости")
+    asyncio.run(dp.feed_update(env["bots"][Role.TRADER], Update(update_id=999, message=msg)))
+    assert calls == ["что там у майкрософта по стоимости"]
+    # Analyst can't write first in private -> relayed through Trader
+    assert any("Считаю DCF для MSFT" in t for t in env["by"](Role.TRADER))

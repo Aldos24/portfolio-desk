@@ -33,12 +33,17 @@ class KeysUnreadable(NotConnected):
 class AccountService:
     def __init__(self, session_factory, crypto: Crypto | None,
                  client_factory: ClientFactory = make_trading_client,
-                 summary_fetcher: Callable[[TradingClient], AccountSummary] = fetch_account_summary
+                 summary_fetcher: Callable[[TradingClient], AccountSummary] = fetch_account_summary,
+                 broker_factory: Callable[[str, str], object] | None = None,
                  ) -> None:
         self.session_factory = session_factory
         self.crypto = crypto
         self.client_factory = client_factory
         self.summary_fetcher = summary_fetcher
+        if broker_factory is None:
+            from app.adapters.alpaca_client import AlpacaBroker
+            broker_factory = AlpacaBroker
+        self.broker_factory = broker_factory
 
     @property
     def configured(self) -> bool:
@@ -90,8 +95,17 @@ class AccountService:
             user = s.get(User, tg_id)
             return bool(user and user.alpaca_key_enc and user.alpaca_secret_enc)
 
-    def get_alpaca_client(self, tg_id: int) -> TradingClient:
-        """Paper TradingClient for the user. Raises NotConnected / KeysUnreadable."""
+    def connected_user_ids(self) -> list[int]:
+        from sqlalchemy import select
+
+        from app.db.models import User
+
+        with self.session_factory() as s:
+            return list(s.scalars(select(User.tg_id).where(
+                User.alpaca_key_enc.is_not(None), User.alpaca_secret_enc.is_not(None))))
+
+    def get_credentials(self, tg_id: int) -> tuple[str, str]:
+        """Decrypted (key_id, secret). Never log the result."""
         crypto = self._require_crypto()
         from app.db.models import User
 
@@ -104,7 +118,15 @@ class AccountService:
             key_id, secret = crypto.decrypt(enc_key), crypto.decrypt(enc_secret)
         except DecryptionError as exc:
             raise KeysUnreadable(f"user {tg_id}: stored keys can't be decrypted") from exc
-        return self.client_factory(key_id, secret)
+        return key_id, secret
+
+    def get_alpaca_client(self, tg_id: int) -> TradingClient:
+        """Paper TradingClient for the user. Raises NotConnected / KeysUnreadable."""
+        return self.client_factory(*self.get_credentials(tg_id))
+
+    def get_broker(self, tg_id: int):
+        """Paper AlpacaBroker (trading + market data) for the user."""
+        return self.broker_factory(*self.get_credentials(tg_id))
 
     def account_summary(self, tg_id: int) -> AccountSummary:
         return self.summary_fetcher(self.get_alpaca_client(tg_id))

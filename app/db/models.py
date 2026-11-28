@@ -169,7 +169,14 @@ def make_engine(db_url: str | None = None) -> Engine:
         from app.config import get_settings
 
         db_url = get_settings().db_url
-    return create_engine(db_url, future=True)
+    kwargs: dict = {}
+    if db_url.startswith("sqlite"):
+        # Handlers touch the DB from asyncio.to_thread workers.
+        kwargs["connect_args"] = {"check_same_thread": False}
+        if db_url in ("sqlite://", "sqlite:///:memory:"):
+            from sqlalchemy.pool import StaticPool
+            kwargs["poolclass"] = StaticPool  # one shared in-memory DB for all threads
+    return create_engine(db_url, future=True, **kwargs)
 
 
 def init_db(db_url: str | None = None) -> Engine:

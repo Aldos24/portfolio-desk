@@ -34,6 +34,8 @@ MODULES = [
     "app.adapters.alpaca_client", "app.adapters.edgar", "app.adapters.fred",
     "app.services.ledger", "app.services.risk", "app.services.valuation",
     "app.services.reports", "app.services.reconciliation",
+    "app.services.trading", "app.services.streams", "app.services.fundamentals",
+    "app.services.sectors", "app.bots.commands", "app.bots.trader_orders", "scripts.seed_demo",
 ]
 
 

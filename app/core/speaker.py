@@ -76,6 +76,25 @@ class Speaker:
             return None
 
 
+    async def send_photo(self, role: Role, chat_id: int, png: bytes,
+                         caption: str | None = None, filename: str = "chart.png") -> Message | None:
+        from aiogram.types import BufferedInputFile
+
+        try:
+            return await self.bot(role).send_photo(
+                chat_id=chat_id, photo=BufferedInputFile(png, filename=filename),
+                caption=caption)
+        except TelegramForbiddenError:
+            if chat_id > 0 and role != Role.TRADER and Role.TRADER in self._bots:
+                return await self.send_photo(Role.TRADER, chat_id, png,
+                                             f"[{role.title_ru}] {caption or ''}", filename)
+            log.error("send_photo(%s, %s) forbidden", role, chat_id)
+            return None
+        except Exception as exc:
+            log.error("send_photo(%s, %s) failed: %r", role, chat_id, exc)
+            return None
+
+
 speaker = Speaker()
 
 
